@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "workbench": {
+      "command": "node",
+      "args": ["${PLUGIN_ROOT}/src/server.mjs"],
+      "env": {
+        "GZH_WORKBENCH_DIR": "e:\\1-github-project\\公众号工作台"
+      }
+    }
+  }
+}
