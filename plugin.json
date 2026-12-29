@@ -1,7 +1,7 @@
 {
   "name": "gzh-workbench",
   "displayName": "公众号工作台",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "公众号全流程创作工作台（技能包、每日热榜、选题库、创作库与后台数据复盘），支持从左侧边栏全页或侧边面板直接打开。",
   "repository": "https://github.com/icecolaa/gzh-workbench",
   "logo": "assets/logo.svg",

@@ -327,9 +327,9 @@ function buildWorkbenchState() {
     stages,
     extraSkills,
     hotlist,
-    topics: (dbSnap.topics || []).slice(0, 40),
-    drafts: (dbSnap.drafts || []).slice(0, 30),
-    publishes: (dbSnap.publishes || []).slice(0, 30),
+    topics: (dbSnap.topics || []).slice(0, 60),
+    drafts: (dbSnap.drafts || []).slice(0, 60),
+    publishes: (dbSnap.publishes || []).slice(0, 60),
     empirical,
   };
 }
@@ -352,7 +352,7 @@ async function runPython(args, timeoutMs = 45000) {
 }
 
 const server = new Server(
-  { name: 'gzh-workbench', version: '0.1.0' },
+  { name: 'gzh-workbench', version: '0.2.0' },
   { capabilities: { tools: {}, resources: {} } }
 );
 
@@ -393,7 +393,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
     {
       name: 'open_workbench',
       title: '公众号工作台',
-      description: '打开公众号工作台与技能包交互面板（支持查看 11 阶段技能包、今日热榜、选题库、创作库与后台数据复盘）。',
+      description: '打开公众号工作台与技能包交互面板（支持查看 12 阶段技能包、今日热榜、选题库、创作库预览/体检/定稿与后台数据复盘）。',
       inputSchema: {
         type: 'object',
         properties: {
@@ -437,16 +437,27 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
     {
       name: 'app_run_action',
       title: '执行工作台本地动作',
-      description: 'App 内部执行查看技能文档、草稿体检、刷新热榜或刷新数据库快照。',
+      description: 'App 内部执行查看技能文档、草稿预览/打开目录/体检/定稿推送、刷新热榜、刷新数据库快照或拉取后台复盘数据。',
       inputSchema: {
         type: 'object',
         properties: {
           action: {
             type: 'string',
-            enum: ['read_skill', 'check_draft', 'refresh_hotlist', 'refresh_db'],
+            enum: [
+              'read_skill',
+              'preview_draft',
+              'open_draft_dir',
+              'check_draft',
+              'publish_draft',
+              'pull_analytics',
+              'refresh_hotlist',
+              'refresh_db',
+            ],
           },
           skillPath: { type: 'string' },
           draftPath: { type: 'string' },
+          limit: { type: 'number' },
+          updateDraft: { type: 'string' },
         },
         required: ['action'],
       },
@@ -508,6 +519,99 @@ server.setRequestHandler(CallToolRequestSchema, async (req) => {
       };
     }
 
+    if (action === 'preview_draft') {
+      const rel = String(args.draftPath || '').replace(/^[/\\]+/, '');
+      const full = path.resolve(WORKSPACE_DIR, rel);
+      const wsRoot = path.resolve(WORKSPACE_DIR).toLowerCase();
+      if (!full.toLowerCase().startsWith(wsRoot) || !fs.existsSync(full)) {
+        return {
+          content: [{ type: 'text', text: '草稿目录不存在' }],
+          structuredContent: { ok: false, error: `找不到目录: ${rel}` },
+        };
+      }
+      const mdCandidates = ['article.md', 'draft.md', 'draft-stripped.md'];
+      let mdFile = '';
+      let mdText = '';
+      for (const c of mdCandidates) {
+        const p = path.join(full, c);
+        if (fs.existsSync(p)) {
+          mdFile = c;
+          mdText = fs.readFileSync(p, 'utf8');
+          break;
+        }
+      }
+      let coverDataUrl = '';
+      let coverName = '';
+      for (const c of ['cover.png', 'cover.jpg', 'cover.jpeg', 'cover.webp']) {
+        const cp = path.join(full, c);
+        if (fs.existsSync(cp)) {
+          const stat = fs.statSync(cp);
+          if (stat.size > 0 && stat.size <= 3 * 1024 * 1024) {
+            const ext = path.extname(c).slice(1).toLowerCase();
+            const mime = ext === 'jpg' ? 'image/jpeg' : `image/${ext}`;
+            coverDataUrl = `data:${mime};base64,${fs.readFileSync(cp).toString('base64')}`;
+            coverName = c;
+          }
+          break;
+        }
+      }
+      let files = [];
+      let imgsCount = 0;
+      try {
+        files = fs.readdirSync(full).slice(0, 24);
+        const imgsDir = path.join(full, 'imgs');
+        if (fs.existsSync(imgsDir)) {
+          imgsCount = fs.readdirSync(imgsDir).filter((f) => /\.(png|jpe?g|webp|gif)$/i.test(f)).length;
+        }
+      } catch {
+        // ignore
+      }
+      return {
+        content: [{ type: 'text', text: 'OK' }],
+        structuredContent: {
+          ok: true,
+          path: full,
+          mdFile,
+          text: mdText ? mdText.slice(0, 16000) : '（当前草稿目录未找到 article.md / draft.md）',
+          truncated: mdText.length > 16000,
+          coverDataUrl,
+          coverName,
+          files,
+          imgsCount,
+        },
+      };
+    }
+
+    if (action === 'open_draft_dir') {
+      const rel = String(args.draftPath || '').replace(/^[/\\]+/, '');
+      const full = path.resolve(WORKSPACE_DIR, rel);
+      const wsRoot = path.resolve(WORKSPACE_DIR).toLowerCase();
+      if (!full.toLowerCase().startsWith(wsRoot) || !fs.existsSync(full)) {
+        return {
+          content: [{ type: 'text', text: '草稿目录不存在' }],
+          structuredContent: { ok: false, error: `找不到目录: ${rel}` },
+        };
+      }
+      try {
+        if (process.platform === 'win32') {
+          await execFileAsync('explorer.exe', [full], { windowsHide: true }).catch(() => {});
+        } else if (process.platform === 'darwin') {
+          await execFileAsync('open', [full]);
+        } else {
+          await execFileAsync('xdg-open', [full]);
+        }
+        return {
+          content: [{ type: 'text', text: 'Opened' }],
+          structuredContent: { ok: true, path: full },
+        };
+      } catch (err) {
+        return {
+          content: [{ type: 'text', text: '打开目录失败' }],
+          structuredContent: { ok: false, error: String(err?.message || err) },
+        };
+      }
+    }
+
     if (action === 'check_draft') {
       const rel = String(args.draftPath || '').replace(/^[/\\]+/, '');
       const full = path.resolve(WORKSPACE_DIR, rel);
@@ -523,6 +627,38 @@ server.setRequestHandler(CallToolRequestSchema, async (req) => {
       return {
         content: [{ type: 'text', text: 'Checked' }],
         structuredContent: { ok: true, output: combined },
+      };
+    }
+
+    if (action === 'publish_draft') {
+      const rel = String(args.draftPath || '').replace(/^[/\\]+/, '');
+      const full = path.resolve(WORKSPACE_DIR, rel);
+      if (!full.toLowerCase().startsWith(path.resolve(WORKSPACE_DIR).toLowerCase()) || !fs.existsSync(full)) {
+        return {
+          content: [{ type: 'text', text: '草稿目录不存在' }],
+          structuredContent: { ok: false, output: `找不到目录: ${rel}` },
+        };
+      }
+      const pyArgs = ['tools/finalize.py', full, '--publish'];
+      const updateId = String(args.updateDraft || '').trim();
+      if (updateId) pyArgs.push('--update-draft', updateId);
+      const r = await runPython(pyArgs, 90000);
+      await runPython(['tools/workbench-db.py', 'export'], 20000);
+      return {
+        content: [{ type: 'text', text: r.ok ? 'Published' : 'Publish failed' }],
+        structuredContent: r,
+      };
+    }
+
+    if (action === 'pull_analytics') {
+      const lim = Math.max(5, Math.min(100, Number(args.limit) || 30));
+      const r = await runPython(
+        ['skills/wechat-content-analysis/scripts/pull_and_analyze_mp.py', '--limit', String(lim)],
+        120000,
+      );
+      return {
+        content: [{ type: 'text', text: r.ok ? 'Analytics updated' : 'Analytics failed' }],
+        structuredContent: r,
       };
     }
 

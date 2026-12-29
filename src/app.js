@@ -9,13 +9,18 @@ const app = new App({ name: '公众号工作台', version: '0.2.0' }, {});
 const uiState = {
   loading: true,
   busyAction: '',
+  busyKey: '',
   tab: 'skills',
   query: '',
   stageFilter: 'all',
   platformFilter: '',
+  topicFilter: 'all',
+  draftFilter: 'all',
+  confirmPublishPath: '',
   data: null,
   caps: {},
   draftReports: {},
+  analyticsOutput: '',
   drawer: null,
   toast: '',
 };
@@ -108,6 +113,7 @@ async function loadWorkbenchState(silent = false) {
 
 async function runAction(action, extra = {}) {
   uiState.busyAction = action;
+  uiState.busyKey = extra.draftPath || extra.skillPath || '';
   render();
   try {
     const res = await app.callServerTool({
@@ -118,6 +124,7 @@ async function runAction(action, extra = {}) {
     if (action === 'read_skill') {
       if (sc.ok) {
         uiState.drawer = {
+          kind: 'skill',
           title: extra.title || 'SKILL.md',
           slug: extra.slug || '',
           path: sc.path || '',
@@ -127,9 +134,36 @@ async function runAction(action, extra = {}) {
       } else {
         showToast(sc.error || '无法读取文档');
       }
+    } else if (action === 'preview_draft') {
+      if (sc.ok) {
+        uiState.drawer = {
+          kind: 'draft',
+          title: extra.title || '草稿预览',
+          path: sc.path || '',
+          mdFile: sc.mdFile || '',
+          coverDataUrl: sc.coverDataUrl || '',
+          coverName: sc.coverName || '',
+          files: sc.files || [],
+          imgsCount: sc.imgsCount || 0,
+          text: sc.text + (sc.truncated ? '\n\n...（正文较长，已截断前 16000 字符）' : ''),
+        };
+      } else {
+        showToast(sc.error || '无法读取草稿');
+      }
+    } else if (action === 'open_draft_dir') {
+      showToast(sc.ok ? '已在资源管理器打开草稿目录' : (sc.error || '打开目录失败'));
     } else if (action === 'check_draft') {
       uiState.draftReports[extra.draftPath] = sc.output || '（无输出）';
       showToast('草稿体检完成');
+    } else if (action === 'publish_draft') {
+      uiState.confirmPublishPath = '';
+      uiState.draftReports[extra.draftPath] = sc.output || (sc.ok ? '✅ 定稿推送完成' : '❌ 定稿推送失败');
+      await loadWorkbenchState(true);
+      showToast(sc.ok ? '定稿已推送到草稿箱' : '定稿推送失败，请查看下方日志');
+    } else if (action === 'pull_analytics') {
+      uiState.analyticsOutput = sc.output || (sc.ok ? '✅ 后台复盘数据拉取完成' : '❌ 拉取失败');
+      await loadWorkbenchState(true);
+      showToast(sc.ok ? '后台实证画像已更新' : '复盘拉取失败，请检查 Chrome 9222 登录态');
     } else if (action === 'refresh_hotlist') {
       await loadWorkbenchState(true);
       showToast(sc.ok ? '已刷新 7 路今日热榜' : '热榜刷新部分完成');
@@ -141,6 +175,7 @@ async function runAction(action, extra = {}) {
     showToast(`执行失败：${err?.message || err}`);
   } finally {
     uiState.busyAction = '';
+    uiState.busyKey = '';
     render();
   }
 }
@@ -175,6 +210,7 @@ const ICONS = {
   copy: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>',
   send: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>',
   doc: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/><polyline points="14 2 14 8 20 8"/></svg>',
+  folder: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>',
   ext: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" x2="21" y1="14" y2="3"/></svg>',
 };
 
@@ -372,81 +408,181 @@ function renderHotlistView(data) {
 }
 
 function renderTopicsView(data) {
-  const topics = data.topics || [];
+  const allTopics = data.topics || [];
   const canSend = Boolean(uiState.caps?.message);
-  if (!topics.length) return el('div', { class: 'empty-state' }, '选题库暂无候选方案');
+  if (!allTopics.length) return el('div', { class: 'empty-state' }, '选题库暂无候选方案');
 
-  return el('div', { class: 'feed-list' }, topics.map((t) => {
-    const prompt = `采用选题 #${t.id}「${t.title}」（赛道：${t.track || '默认'}，切入角度：${t.angle || ''}），帮我出公众号大纲并开写。`;
-    return el('div', { class: 'topic-card' },
-      el('div', { class: 'feed-body' },
-        el('div', { class: 'feed-title' }, t.title),
-        t.angle ? el('p', { class: 'feed-summary', style: '-webkit-line-clamp:3;margin-top:6px' }, t.angle) : null,
-        el('div', { class: 'feed-meta' },
-          el('span', { class: 'tag accent' }, t.track || '未分赛道'),
-          el('span', { class: 'tag' }, t.status || 'candidate'),
-          t.created_at ? el('span', {}, t.created_at) : null,
+  const q = uiState.query.trim().toLowerCase();
+  const filterValues = [...new Set(allTopics.map((t) => t.track || '未分赛道'))];
+  const topics = allTopics.filter((t) => {
+    const tr = t.track || '未分赛道';
+    if (uiState.topicFilter !== 'all' && tr !== uiState.topicFilter) return false;
+    if (!q) return true;
+    return (t.title || '').toLowerCase().includes(q)
+      || (t.angle || '').toLowerCase().includes(q)
+      || tr.toLowerCase().includes(q)
+      || (t.status || '').toLowerCase().includes(q);
+  });
+
+  const filterBar = filterValues.length > 1
+    ? el('div', { class: 'filter-strip' },
+      el('button', {
+        class: `micro-chip ${uiState.topicFilter === 'all' ? 'active' : ''}`,
+        onClick: () => { uiState.topicFilter = 'all'; render(); },
+      }, `全部 (${allTopics.length})`),
+      ...filterValues.map((v) => el('button', {
+        class: `micro-chip ${uiState.topicFilter === v ? 'active' : ''}`,
+        onClick: () => { uiState.topicFilter = v; render(); },
+      }, v)),
+    )
+    : null;
+
+  return el('div', {},
+    filterBar,
+    topics.length ? el('div', { class: 'feed-list' }, topics.map((t) => {
+      const prompt = `采用选题 #${t.id}「${t.title}」（赛道：${t.track || '默认'}，切入角度：${t.angle || ''}），帮我出公众号大纲并开写。`;
+      return el('div', { class: 'topic-card' },
+        el('div', { class: 'feed-body' },
+          el('div', { class: 'feed-title' }, t.title),
+          t.angle ? el('p', { class: 'feed-summary', style: '-webkit-line-clamp:3;margin-top:6px' }, t.angle) : null,
+          el('div', { class: 'feed-meta' },
+            el('span', { class: 'tag accent' }, t.track || '未分赛道'),
+            el('span', { class: 'tag' }, t.status || 'candidate'),
+            t.created_at ? el('span', {}, t.created_at) : null,
+          ),
         ),
-      ),
-      el('div', { class: 'feed-actions' },
-        canSend
-          ? el('button', { class: 'btn soft', onClick: () => sendToChat(prompt) }, iconSpan('send'), '开写')
-          : el('button', { class: 'btn soft', onClick: () => copyText(prompt, '已复制开写指令') }, iconSpan('copy'), '复制指令'),
-      ),
-    );
-  }));
+        el('div', { class: 'feed-actions' },
+          canSend
+            ? el('button', { class: 'btn soft', onClick: () => sendToChat(prompt) }, iconSpan('send'), '开写')
+            : el('button', { class: 'btn soft', onClick: () => copyText(prompt, '已复制开写指令') }, iconSpan('copy'), '复制指令'),
+        ),
+      );
+    })) : el('div', { class: 'empty-state' }, '没有匹配的选题，试试清空筛选或更换关键词'),
+  );
 }
 
 function renderSemanticReport(output) {
   const lines = String(output || '').split(/\r?\n/).filter((l) => l.trim());
   return el('div', { class: 'report-box' }, lines.map((line) => {
     let cls = 'dim';
-    if (line.includes('❌')) cls = 'err';
-    else if (line.includes('⚠️')) cls = 'warn';
-    else if (line.includes('✅')) cls = 'ok';
+    if (line.includes('❌') || /error|traceback|failed/i.test(line)) cls = 'err';
+    else if (line.includes('⚠️') || /warn/i.test(line)) cls = 'warn';
+    else if (line.includes('✅') || /success|完成|通过/i.test(line)) cls = 'ok';
     return el('div', { class: `rep-line ${cls}` }, line);
   }));
 }
 
 function renderDraftsView(data) {
-  const drafts = data.drafts || [];
-  if (!drafts.length) return el('div', { class: 'empty-state' }, '创作库暂无草稿');
+  const allDrafts = data.drafts || [];
+  if (!allDrafts.length) return el('div', { class: 'empty-state' }, '创作库暂无草稿');
 
-  return el('div', { class: 'feed-list' }, drafts.map((d) => {
-    const dPath = d.path || '';
-    const report = dPath ? uiState.draftReports[dPath] : '';
-    const checking = uiState.busyAction === 'check_draft';
-    return el('div', { class: 'draft-card' },
-      el('div', { class: 'draft-top' },
-        el('div', { class: 'feed-body' },
-          el('div', { class: 'feed-title' }, d.title || '(未命名草稿)'),
-          el('div', { class: 'feed-meta' },
-            el('span', { class: 'tag ok' }, d.status || 'queued'),
-            el('span', { class: 'tag accent' }, d.track || '未分赛道'),
-            d.skill ? el('span', { class: 'tag' }, d.skill) : null,
-            dPath ? el('span', { class: 'mono-slug' }, dPath) : null,
+  const q = uiState.query.trim().toLowerCase();
+  const statuses = [...new Set(allDrafts.map((d) => d.status || 'queued'))];
+  const drafts = allDrafts.filter((d) => {
+    const st = d.status || 'queued';
+    if (uiState.draftFilter !== 'all' && st !== uiState.draftFilter) return false;
+    if (!q) return true;
+    return (d.title || '').toLowerCase().includes(q)
+      || (d.digest || '').toLowerCase().includes(q)
+      || (d.track || '').toLowerCase().includes(q)
+      || (d.skill || '').toLowerCase().includes(q)
+      || (d.path || '').toLowerCase().includes(q);
+  });
+
+  const filterBar = statuses.length > 1
+    ? el('div', { class: 'filter-strip' },
+      el('button', {
+        class: `micro-chip ${uiState.draftFilter === 'all' ? 'active' : ''}`,
+        onClick: () => { uiState.draftFilter = 'all'; render(); },
+      }, `全部 (${allDrafts.length})`),
+      ...statuses.map((s) => el('button', {
+        class: `micro-chip ${uiState.draftFilter === s ? 'active' : ''}`,
+        onClick: () => { uiState.draftFilter = s; render(); },
+      }, s)),
+    )
+    : null;
+
+  return el('div', {},
+    filterBar,
+    drafts.length ? el('div', { class: 'feed-list' }, drafts.map((d) => {
+      const dPath = d.path || '';
+      const report = dPath ? uiState.draftReports[dPath] : '';
+      const checking = uiState.busyAction === 'check_draft' && uiState.busyKey === dPath;
+      const previewing = uiState.busyAction === 'preview_draft' && uiState.busyKey === dPath;
+      const publishing = uiState.busyAction === 'publish_draft' && uiState.busyKey === dPath;
+      const confirming = uiState.confirmPublishPath === dPath;
+      return el('div', { class: 'draft-card' },
+        el('div', { class: 'draft-top' },
+          el('div', { class: 'feed-body' },
+            el('div', { class: 'feed-title' }, d.title || '(未命名草稿)'),
+            d.digest ? el('p', { class: 'feed-summary' }, d.digest) : null,
+            el('div', { class: 'feed-meta' },
+              el('span', { class: 'tag ok' }, d.status || 'queued'),
+              el('span', { class: 'tag accent' }, d.track || '未分赛道'),
+              d.skill ? el('span', { class: 'tag' }, d.skill) : null,
+              d.word_count ? el('span', {}, `${d.word_count} 字`) : null,
+              d.images_count ? el('span', {}, `${d.images_count} 图`) : null,
+              d.updated_at ? el('span', {}, d.updated_at) : null,
+              dPath ? el('span', { class: 'mono-slug' }, dPath) : null,
+            ),
+          ),
+          el('div', { class: 'feed-actions', style: 'flex-wrap:wrap;justify-content:flex-end' },
+            dPath ? el('button', {
+              class: 'btn soft',
+              disabled: previewing,
+              onClick: () => runAction('preview_draft', { draftPath: dPath, title: d.title || '草稿预览' }),
+            }, iconSpan('doc'), previewing ? '读取中…' : '预览') : null,
+            dPath ? el('button', {
+              class: 'btn ghost',
+              title: '在资源管理器中打开草稿目录',
+              onClick: () => runAction('open_draft_dir', { draftPath: dPath }),
+            }, iconSpan('folder'), '目录') : null,
+            dPath ? el('button', {
+              class: 'btn',
+              disabled: checking,
+              onClick: () => runAction('check_draft', { draftPath: dPath }),
+            }, checking ? '体检中…' : '一键体检') : null,
+            dPath ? (confirming
+              ? el('button', {
+                class: 'btn primary',
+                disabled: publishing,
+                onClick: () => runAction('publish_draft', { draftPath: dPath }),
+              }, publishing ? '推送中…' : '确认定稿推送')
+              : el('button', {
+                class: 'btn primary',
+                disabled: publishing,
+                onClick: () => { uiState.confirmPublishPath = dPath; render(); },
+              }, publishing ? '推送中…' : '定稿推送')) : null,
+            confirming ? el('button', {
+              class: 'btn ghost',
+              onClick: () => { uiState.confirmPublishPath = ''; render(); },
+            }, '取消') : null,
+            dPath ? el('button', {
+              class: 'btn ghost',
+              title: '复制定稿发布命令',
+              onClick: () => copyText(`python tools/finalize.py ${dPath} --publish`, '已复制定稿发布命令'),
+            }, iconSpan('copy')) : null,
           ),
         ),
-        el('div', { class: 'feed-actions' },
-          dPath ? el('button', {
-            class: 'btn primary',
-            disabled: checking,
-            onClick: () => runAction('check_draft', { draftPath: dPath }),
-          }, checking ? '体检中…' : '一键体检') : null,
-          dPath ? el('button', {
-            class: 'btn',
-            onClick: () => copyText(`python tools/finalize.py ${dPath} --publish`, '已复制定稿发布命令'),
-          }, iconSpan('copy'), '定稿命令') : null,
-        ),
-      ),
-      report ? renderSemanticReport(report) : null,
-    );
-  }));
+        report ? renderSemanticReport(report) : null,
+      );
+    })) : el('div', { class: 'empty-state' }, '没有匹配的草稿，试试换个关键词'),
+  );
 }
 
 function renderPublishesView(data) {
-  const pubs = data.publishes || [];
+  const allPubs = data.publishes || [];
+  const q = uiState.query.trim().toLowerCase();
+  const pubs = q
+    ? allPubs.filter((p) =>
+      String(p.id || '').includes(q)
+      || String(p.draft_id || '').includes(q)
+      || (p.note || '').toLowerCase().includes(q)
+      || (p.account || '').toLowerCase().includes(q)
+      || (p.media_id || '').toLowerCase().includes(q))
+    : allPubs;
   const emp = data.empirical;
+  const pulling = uiState.busyAction === 'pull_analytics';
   const cdpCmd = '& "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe" --remote-debugging-port=9222';
   const pullCmd = 'python skills/wechat-content-analysis/scripts/pull_and_analyze_mp.py --limit 30';
 
@@ -457,6 +593,11 @@ function renderPublishesView(data) {
           el('h3', { class: 'stage-name' }, '后台实证画像'),
           el('span', { class: 'tag ok' }, `更新于 ${emp.updated_at || '-'}`),
         ),
+        el('button', {
+          class: 'btn primary',
+          disabled: pulling,
+          onClick: () => runAction('pull_analytics', { limit: 30 }),
+        }, iconSpan('refresh'), pulling ? '拉取中…' : '一键拉取最近 30 篇复盘'),
       ),
       el('div', { class: 'kpi-grid' },
         el('div', { class: 'kpi-card' }, el('div', { class: 'kpi-label' }, '常态阅读基线'), el('div', { class: 'kpi-val' }, emp.empirical_rules?.baseline_reads ?? '-')),
@@ -464,18 +605,25 @@ function renderPublishesView(data) {
         el('div', { class: 'kpi-card' }, el('div', { class: 'kpi-label' }, '昨日阅读'), el('div', { class: 'kpi-val' }, emp.account_macro?.yesterday_read ?? '-')),
         el('div', { class: 'kpi-card' }, el('div', { class: 'kpi-label' }, '总粉丝数'), el('div', { class: 'kpi-val' }, emp.account_macro?.cumulate_user ?? '-')),
       ),
+      uiState.analyticsOutput ? renderSemanticReport(uiState.analyticsOutput) : null,
     )
     : el('div', { class: 'guide-card' },
       el('h3', { class: 'guide-title' }, '开启后台数据复盘闭环'),
       el('div', { class: 'page-sub' }, '拉取最近 30 篇发表数据，自动计算完读率、看一看推荐流占比与爆发倍率，沉淀到 workbench/account_empirical_profile.json 反哺下次选题。'),
       el('ol', { class: 'guide-steps' },
         el('li', {}, '带调试端口启动 Chrome 并登录公众号后台： ', el('span', { class: 'code-inline' }, cdpCmd)),
-        el('li', {}, '运行复盘脚本（或在对话里说「拉取最近 30 篇公众号数据做复盘」）： ', el('span', { class: 'code-inline' }, pullCmd)),
+        el('li', {}, '直接点击下方「一键拉取复盘」或手动运行： ', el('span', { class: 'code-inline' }, pullCmd)),
       ),
       el('div', { style: 'display:flex;gap:8px;margin-top:12px;flex-wrap:wrap' },
-        el('button', { class: 'btn primary', onClick: () => copyText(pullCmd, '已复制复盘命令') }, iconSpan('copy'), '复制复盘命令'),
+        el('button', {
+          class: 'btn primary',
+          disabled: pulling,
+          onClick: () => runAction('pull_analytics', { limit: 30 }),
+        }, iconSpan('refresh'), pulling ? '拉取中…' : '一键拉取最近 30 篇复盘'),
         el('button', { class: 'btn', onClick: () => copyText(cdpCmd, '已复制 Chrome 启动命令') }, iconSpan('copy'), '复制 Chrome 命令'),
+        el('button', { class: 'btn ghost', onClick: () => copyText(pullCmd, '已复制复盘命令') }, iconSpan('copy'), '复制脚本命令'),
       ),
+      uiState.analyticsOutput ? renderSemanticReport(uiState.analyticsOutput) : null,
     );
 
   const pubList = pubs.length
@@ -496,7 +644,7 @@ function renderPublishesView(data) {
         }, iconSpan('copy'), '原地更新参数'),
       ) : null,
     )))
-    : el('div', { class: 'empty-state' }, '暂无发布记录');
+    : el('div', { class: 'empty-state' }, q ? '没有匹配的发布记录' : '暂无发布记录');
 
   return el('div', {},
     empBlock,
@@ -612,7 +760,13 @@ function render() {
 
   // Right Main Header
   const meta = TAB_META[uiState.tab] || TAB_META.skills;
-  const showSearch = uiState.tab === 'skills' || uiState.tab === 'hotlist';
+  const searchPlaceholders = {
+    skills: '搜索技能、用途或关键词…',
+    hotlist: '筛选当前榜单标题或摘要…',
+    topics: '搜索选题标题、切入角度或赛道…',
+    drafts: '搜索草稿标题、摘要、技能或路径…',
+    publishes: '搜索发布编号、备注、账号或 media_id…',
+  };
   const stageTopbar = el('div', { class: 'stage-topbar' },
     el('div', { class: 'page-title-wrap' },
       el('h1', { class: 'page-title' },
@@ -623,17 +777,17 @@ function render() {
       el('p', { class: 'page-sub' }, meta.sub),
     ),
     el('div', { class: 'topbar-right' },
-      showSearch ? el('div', { class: 'search-box' },
+      el('div', { class: 'search-box' },
         iconSpan('search'),
         el('input', {
           class: 'search-input',
           type: 'text',
-          placeholder: uiState.tab === 'skills' ? '搜索技能、用途或关键词…' : '筛选当前榜单标题或摘要…',
+          placeholder: searchPlaceholders[uiState.tab] || '搜索…',
           value: uiState.query,
           onInput: (e) => { uiState.query = e.target.value; render(); },
         }),
         uiState.query ? el('button', { class: 'search-clear', onClick: () => { uiState.query = ''; render(); } }, '×') : null,
-      ) : null,
+      ),
       uiState.tab === 'hotlist' ? el('button', {
         class: 'btn primary',
         disabled: uiState.busyAction === 'refresh_hotlist',
@@ -666,9 +820,10 @@ function render() {
 
   root.appendChild(el('div', { class: 'shell' }, mobileHeader, sidebar, workspace));
 
-  // Slide-over Skill Doc Drawer
+  // Slide-over Skill Doc / Draft Preview Drawer
   if (uiState.drawer) {
     const canSend = Boolean(uiState.caps?.message);
+    const dr = uiState.drawer;
     root.appendChild(el('div', {
       class: 'drawer-mask',
       onClick: (e) => { if (e.target.classList.contains('drawer-mask')) { uiState.drawer = null; render(); } },
@@ -676,18 +831,34 @@ function render() {
       el('div', { class: 'drawer' },
         el('div', { class: 'drawer-head' },
           el('div', { style: 'min-width:0' },
-            el('div', { class: 'skill-title', style: 'font-size:15px' }, uiState.drawer.title),
-            el('div', { class: 'mono-slug', style: 'margin-top:3px' }, uiState.drawer.path),
+            el('div', { class: 'skill-title', style: 'font-size:15px' }, dr.title),
+            el('div', { class: 'mono-slug', style: 'margin-top:3px' }, dr.path),
           ),
           el('div', { style: 'display:flex;gap:6px;flex:0 0 auto' },
-            uiState.drawer.prompt ? el('button', {
+            dr.kind === 'draft'
+              ? el('button', {
+                class: 'btn soft',
+                onClick: () => copyText(dr.text, '已复制草稿正文'),
+              }, iconSpan('copy'), '复制正文')
+              : null,
+            dr.prompt ? el('button', {
               class: 'btn primary',
-              onClick: () => canSend ? sendToChat(uiState.drawer.prompt) : copyText(uiState.drawer.prompt, '已复制调用指令'),
+              onClick: () => canSend ? sendToChat(dr.prompt) : copyText(dr.prompt, '已复制调用指令'),
             }, canSend ? '发到对话' : '复制指令') : null,
             el('button', { class: 'btn', onClick: () => { uiState.drawer = null; render(); } }, '关闭'),
           ),
         ),
-        el('div', { class: 'drawer-body' }, renderMarkdownBlocks(uiState.drawer.text)),
+        el('div', { class: 'drawer-body' },
+          dr.coverDataUrl ? el('div', { class: 'drawer-cover-wrap' },
+            el('img', { class: 'drawer-cover', src: dr.coverDataUrl, alt: dr.coverName || 'cover' }),
+            el('div', { class: 'drawer-cover-meta' },
+              el('span', { class: 'tag accent' }, dr.coverName || '封面图'),
+              dr.mdFile ? el('span', { class: 'tag' }, dr.mdFile) : null,
+              dr.imgsCount ? el('span', { class: 'tag ok' }, `配图 ${dr.imgsCount} 张`) : null,
+            ),
+          ) : null,
+          renderMarkdownBlocks(dr.text),
+        ),
       ),
     ));
   }
