@@ -26,6 +26,7 @@ const uiState = {
 };
 
 let toastTimer = null;
+let isComposing = false;
 
 function showToast(msg) {
   uiState.toast = msg;
@@ -154,7 +155,7 @@ async function runAction(action, extra = {}) {
       showToast(sc.ok ? '已在资源管理器打开草稿目录' : (sc.error || '打开目录失败'));
     } else if (action === 'check_draft') {
       uiState.draftReports[extra.draftPath] = sc.output || '（无输出）';
-      showToast('草稿体检完成');
+      showToast(sc.ok ? '草稿体检完成' : '草稿体检失败，请查看下方日志');
     } else if (action === 'publish_draft') {
       uiState.confirmPublishPath = '';
       uiState.draftReports[extra.draftPath] = sc.output || (sc.ok ? '✅ 定稿推送完成' : '❌ 定稿推送失败');
@@ -414,6 +415,9 @@ function renderTopicsView(data) {
 
   const q = uiState.query.trim().toLowerCase();
   const filterValues = [...new Set(allTopics.map((t) => t.track || '未分赛道'))];
+  if (uiState.topicFilter !== 'all' && !filterValues.includes(uiState.topicFilter)) {
+    uiState.topicFilter = 'all';
+  }
   const topics = allTopics.filter((t) => {
     const tr = t.track || '未分赛道';
     if (uiState.topicFilter !== 'all' && tr !== uiState.topicFilter) return false;
@@ -478,6 +482,9 @@ function renderDraftsView(data) {
 
   const q = uiState.query.trim().toLowerCase();
   const statuses = [...new Set(allDrafts.map((d) => d.status || 'queued'))];
+  if (uiState.draftFilter !== 'all' && !statuses.includes(uiState.draftFilter)) {
+    uiState.draftFilter = 'all';
+  }
   const drafts = allDrafts.filter((d) => {
     const st = d.status || 'queued';
     if (uiState.draftFilter !== 'all' && st !== uiState.draftFilter) return false;
@@ -572,14 +579,19 @@ function renderDraftsView(data) {
 
 function renderPublishesView(data) {
   const allPubs = data.publishes || [];
+  const draftMap = new Map((data.drafts || []).map((d) => [d.id, d]));
   const q = uiState.query.trim().toLowerCase();
   const pubs = q
-    ? allPubs.filter((p) =>
-      String(p.id || '').includes(q)
-      || String(p.draft_id || '').includes(q)
-      || (p.note || '').toLowerCase().includes(q)
-      || (p.account || '').toLowerCase().includes(q)
-      || (p.media_id || '').toLowerCase().includes(q))
+    ? allPubs.filter((p) => {
+      const mediaId = p.wechat_media_id || p.media_id || '';
+      const draftTitle = draftMap.get(p.draft_id)?.title || '';
+      return String(p.id || '').includes(q)
+        || String(p.draft_id || '').includes(q)
+        || draftTitle.toLowerCase().includes(q)
+        || (p.note || '').toLowerCase().includes(q)
+        || (p.account || '').toLowerCase().includes(q)
+        || mediaId.toLowerCase().includes(q);
+    })
     : allPubs;
   const emp = data.empirical;
   const pulling = uiState.busyAction === 'pull_analytics';
@@ -627,23 +639,31 @@ function renderPublishesView(data) {
     );
 
   const pubList = pubs.length
-    ? el('div', { class: 'feed-list' }, pubs.map((p) => el('div', { class: 'feed-row' },
-      el('div', { class: 'feed-body' },
-        el('div', { class: 'feed-title' }, `发布 #${p.id} · 草稿 #${p.draft_id}`),
-        p.note ? el('p', { class: 'feed-summary' }, p.note) : null,
-        el('div', { class: 'feed-meta' },
-          el('span', { class: 'tag accent' }, p.account || '默认槽位'),
-          el('span', { class: 'tag ok' }, `${p.method || 'draft'} · ${p.status || 'uploaded'}`),
-          p.media_id ? el('span', { class: 'mono-slug' }, p.media_id) : null,
+    ? el('div', { class: 'feed-list' }, pubs.map((p) => {
+      const mediaId = p.wechat_media_id || p.media_id || '';
+      const draftTitle = draftMap.get(p.draft_id)?.title || '';
+      const headText = draftTitle
+        ? `发布 #${p.id} · ${draftTitle}`
+        : `发布 #${p.id} · 草稿 #${p.draft_id}`;
+      return el('div', { class: 'feed-row' },
+        el('div', { class: 'feed-body' },
+          el('div', { class: 'feed-title' }, headText),
+          p.note ? el('p', { class: 'feed-summary' }, p.note) : null,
+          el('div', { class: 'feed-meta' },
+            el('span', { class: 'tag accent' }, p.account || '默认槽位'),
+            el('span', { class: 'tag ok' }, `${p.method || 'draft'} · ${p.status || 'uploaded'}`),
+            p.created_at ? el('span', {}, p.created_at) : null,
+            mediaId ? el('span', { class: 'mono-slug', title: mediaId }, mediaId) : null,
+          ),
         ),
-      ),
-      p.media_id ? el('div', { class: 'feed-actions' },
-        el('button', {
-          class: 'btn soft',
-          onClick: () => copyText(`--update-draft ${p.media_id}`, '已复制原地更新参数'),
-        }, iconSpan('copy'), '原地更新参数'),
-      ) : null,
-    )))
+        mediaId ? el('div', { class: 'feed-actions' },
+          el('button', {
+            class: 'btn soft',
+            onClick: () => copyText(`--update-draft ${mediaId}`, '已复制原地更新参数'),
+          }, iconSpan('copy'), '原地更新参数'),
+        ) : null,
+      );
+    }))
     : el('div', { class: 'empty-state' }, q ? '没有匹配的发布记录' : '暂无发布记录');
 
   return el('div', {},
@@ -701,7 +721,7 @@ function render() {
     el('div', { class: 'sb-section-label' }, '工作台'),
     el('nav', { class: 'sb-nav' }, navItems.map((n) => el('button', {
       class: `sb-item ${uiState.tab === n.key ? 'active' : ''}`,
-      onClick: () => { uiState.tab = n.key; uiState.query = ''; render(); },
+      onClick: () => { uiState.tab = n.key; uiState.query = ''; uiState.confirmPublishPath = ''; render(); },
     },
       el('span', { class: 'sb-item-left' }, iconSpan(n.key), n.label),
       n.count !== undefined && n.count !== '' ? el('span', { class: 'sb-count' }, n.count) : null,
@@ -754,7 +774,7 @@ function render() {
     ),
     el('nav', { class: 'mobile-nav' }, navItems.map((n) => el('button', {
       class: `mobile-tab ${uiState.tab === n.key ? 'active' : ''}`,
-      onClick: () => { uiState.tab = n.key; uiState.query = ''; render(); },
+      onClick: () => { uiState.tab = n.key; uiState.query = ''; uiState.confirmPublishPath = ''; render(); },
     }, n.label))),
   );
 
@@ -784,7 +804,9 @@ function render() {
           type: 'text',
           placeholder: searchPlaceholders[uiState.tab] || '搜索…',
           value: uiState.query,
-          onInput: (e) => { uiState.query = e.target.value; render(); },
+          onCompositionStart: () => { isComposing = true; },
+          onCompositionEnd: (e) => { isComposing = false; uiState.query = e.target.value; render(); },
+          onInput: (e) => { uiState.query = e.target.value; if (!isComposing) render(); },
         }),
         uiState.query ? el('button', { class: 'search-clear', onClick: () => { uiState.query = ''; render(); } }, '×') : null,
       ),

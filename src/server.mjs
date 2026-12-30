@@ -220,6 +220,24 @@ function readJsonSafe(filePath, fallback = null) {
   }
 }
 
+function isPathInside(targetPath, rootDir) {
+  const root = path.resolve(rootDir);
+  const target = path.resolve(targetPath);
+  const rel = path.relative(
+    process.platform === 'win32' ? root.toLowerCase() : root,
+    process.platform === 'win32' ? target.toLowerCase() : target,
+  );
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
+function resolveDraftDir(draftPath) {
+  const rel = String(draftPath || '').replace(/^[/\\]+/, '');
+  if (!rel) return null;
+  const full = path.resolve(WORKSPACE_DIR, rel);
+  if (!isPathInside(full, WORKSPACE_DIR) || !fs.existsSync(full)) return null;
+  return full;
+}
+
 function readAccountConfig() {
   const cfgPath = path.join(WORKSPACE_DIR, '.aws-article', 'config.yaml');
   if (!fs.existsSync(cfgPath)) return {};
@@ -310,7 +328,8 @@ function buildWorkbenchState() {
   }
 
   const dbSnap = readJsonSafe(path.join(WORKSPACE_DIR, 'lib', 'db.snapshot.json'), {});
-  const empirical = readJsonSafe(path.join(WORKSPACE_DIR, 'workbench', 'account_empirical_profile.json'), null);
+  const empirical = readJsonSafe(path.join(WORKSPACE_DIR, 'workbench', 'account_empirical_profile.json'), null)
+    || readJsonSafe(path.join(WORKSPACE_DIR, 'skills', 'wechat-content-analysis', 'references', 'account_empirical_profile.json'), null);
 
   return {
     workspaceDir: WORKSPACE_DIR,
@@ -505,7 +524,7 @@ server.setRequestHandler(CallToolRequestSchema, async (req) => {
         path.resolve(WORKSPACE_DIR, 'skills'),
         path.resolve(process.env.DSH_HOME || path.join(os.homedir(), '.dsh'), 'skills'),
       ];
-      const allowed = allowedRoots.some((r) => sp.toLowerCase().startsWith(r.toLowerCase()));
+      const allowed = allowedRoots.some((r) => isPathInside(sp, r));
       if (!allowed || !fs.existsSync(sp)) {
         return {
           content: [{ type: 'text', text: '无权读取或文件不存在' }],
@@ -521,9 +540,8 @@ server.setRequestHandler(CallToolRequestSchema, async (req) => {
 
     if (action === 'preview_draft') {
       const rel = String(args.draftPath || '').replace(/^[/\\]+/, '');
-      const full = path.resolve(WORKSPACE_DIR, rel);
-      const wsRoot = path.resolve(WORKSPACE_DIR).toLowerCase();
-      if (!full.toLowerCase().startsWith(wsRoot) || !fs.existsSync(full)) {
+      const full = resolveDraftDir(rel);
+      if (!full) {
         return {
           content: [{ type: 'text', text: '草稿目录不存在' }],
           structuredContent: { ok: false, error: `找不到目录: ${rel}` },
@@ -542,15 +560,31 @@ server.setRequestHandler(CallToolRequestSchema, async (req) => {
       }
       let coverDataUrl = '';
       let coverName = '';
-      for (const c of ['cover.png', 'cover.jpg', 'cover.jpeg', 'cover.webp']) {
-        const cp = path.join(full, c);
+      const coverNames = ['cover.png', 'cover.jpg', 'cover.jpeg', 'cover.webp'];
+      const coverCandidates = coverNames.map((c) => ({ p: path.join(full, c), name: c }));
+      const imgsDirForCover = path.join(full, 'imgs');
+      if (fs.existsSync(imgsDirForCover)) {
+        for (const c of coverNames) {
+          coverCandidates.push({ p: path.join(imgsDirForCover, c), name: `imgs/${c}` });
+        }
+        try {
+          for (const f of fs.readdirSync(imgsDirForCover).sort()) {
+            if (/-cover\.(png|jpe?g|webp)$/i.test(f)) {
+              coverCandidates.push({ p: path.join(imgsDirForCover, f), name: `imgs/${f}` });
+            }
+          }
+        } catch {
+          // ignore
+        }
+      }
+      for (const { p: cp, name: cname } of coverCandidates) {
         if (fs.existsSync(cp)) {
           const stat = fs.statSync(cp);
           if (stat.size > 0 && stat.size <= 3 * 1024 * 1024) {
-            const ext = path.extname(c).slice(1).toLowerCase();
+            const ext = path.extname(cp).slice(1).toLowerCase();
             const mime = ext === 'jpg' ? 'image/jpeg' : `image/${ext}`;
             coverDataUrl = `data:${mime};base64,${fs.readFileSync(cp).toString('base64')}`;
-            coverName = c;
+            coverName = cname;
           }
           break;
         }
@@ -584,9 +618,8 @@ server.setRequestHandler(CallToolRequestSchema, async (req) => {
 
     if (action === 'open_draft_dir') {
       const rel = String(args.draftPath || '').replace(/^[/\\]+/, '');
-      const full = path.resolve(WORKSPACE_DIR, rel);
-      const wsRoot = path.resolve(WORKSPACE_DIR).toLowerCase();
-      if (!full.toLowerCase().startsWith(wsRoot) || !fs.existsSync(full)) {
+      const full = resolveDraftDir(rel);
+      if (!full) {
         return {
           content: [{ type: 'text', text: '草稿目录不存在' }],
           structuredContent: { ok: false, error: `找不到目录: ${rel}` },
@@ -614,8 +647,8 @@ server.setRequestHandler(CallToolRequestSchema, async (req) => {
 
     if (action === 'check_draft') {
       const rel = String(args.draftPath || '').replace(/^[/\\]+/, '');
-      const full = path.resolve(WORKSPACE_DIR, rel);
-      if (!full.toLowerCase().startsWith(path.resolve(WORKSPACE_DIR).toLowerCase()) || !fs.existsSync(full)) {
+      const full = resolveDraftDir(rel);
+      if (!full) {
         return {
           content: [{ type: 'text', text: '草稿目录不存在' }],
           structuredContent: { ok: false, output: `找不到目录: ${rel}` },
@@ -624,16 +657,17 @@ server.setRequestHandler(CallToolRequestSchema, async (req) => {
       const r1 = await runPython(['tools/check-readability.py', full]);
       const r2 = await runPython(['tools/check-cover-safe.py', full]);
       const combined = `${r1.output.trim()}\n\n${r2.output.trim()}`.trim();
+      const ok = Boolean(r1.ok && r2.ok);
       return {
-        content: [{ type: 'text', text: 'Checked' }],
-        structuredContent: { ok: true, output: combined },
+        content: [{ type: 'text', text: ok ? 'Checked' : 'Check failed' }],
+        structuredContent: { ok, output: combined },
       };
     }
 
     if (action === 'publish_draft') {
       const rel = String(args.draftPath || '').replace(/^[/\\]+/, '');
-      const full = path.resolve(WORKSPACE_DIR, rel);
-      if (!full.toLowerCase().startsWith(path.resolve(WORKSPACE_DIR).toLowerCase()) || !fs.existsSync(full)) {
+      const full = resolveDraftDir(rel);
+      if (!full) {
         return {
           content: [{ type: 'text', text: '草稿目录不存在' }],
           structuredContent: { ok: false, output: `找不到目录: ${rel}` },
@@ -642,7 +676,7 @@ server.setRequestHandler(CallToolRequestSchema, async (req) => {
       const pyArgs = ['tools/finalize.py', full, '--publish'];
       const updateId = String(args.updateDraft || '').trim();
       if (updateId) pyArgs.push('--update-draft', updateId);
-      const r = await runPython(pyArgs, 90000);
+      const r = await runPython(pyArgs, 150000);
       await runPython(['tools/workbench-db.py', 'export'], 20000);
       return {
         content: [{ type: 'text', text: r.ok ? 'Published' : 'Publish failed' }],
